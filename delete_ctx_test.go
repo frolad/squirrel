@@ -1,5 +1,3 @@
-// +build go1.8
-
 package squirrel
 
 import (
@@ -28,7 +26,7 @@ func TestDeleteBuilderContextRunners(t *testing.T) {
 }
 
 func TestDeleteBuilderContextNoRunner(t *testing.T) {
-	b := Delete("test").Where("x != ?", 0).Suffix("RETURNING x")
+	b := Delete("test").Where("x != ?", 0).Suffix("/* done */")
 
 	_, err := b.ExecContext(ctx)
 	assert.Equal(t, RunnerNotSet, err)

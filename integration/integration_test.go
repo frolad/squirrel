@@ -3,23 +3,18 @@ package integration
 import (
 	"context"
 	"database/sql"
-	"flag"
-	"fmt"
 	"os"
 	"testing"
 
-	"github.com/stretchr/testify/assert"
-
-  sqrl "github.com/Masterminds/squirrel"
-
+	"github.com/frolad/squirrel"
 	_ "github.com/go-sql-driver/mysql"
-	_ "github.com/lib/pq"
-	_ "github.com/mattn/go-sqlite3"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 const (
 	testSchema = `
-		CREATE TABLE squirrel_integration ( k INT, v TEXT )`
+		CREATE TABLE squirrel_integration ( k INT PRIMARY KEY, v TEXT )`
 	testData = `
 		INSERT INTO squirrel_integration VALUES
 			(1, 'foo'),
@@ -29,107 +24,78 @@ const (
 		`
 )
 
-var (
-	sb sqrl.StatementBuilderType
-)
-
-func TestMain(m *testing.M) {
-	var driver, dataSource string
-	flag.StringVar(&driver, "driver", "", "integration database driver")
-	flag.StringVar(&dataSource, "dataSource", "", "integration database data source")
-	flag.Parse()
-
-  if driver == "" {
-    driver = "sqlite3"
-  }
-
-	if driver == "sqlite3" && dataSource == "" {
-		dataSource = ":memory:"
+func testSelect(t *testing.T) squirrel.SelectBuilder {
+	t.Helper()
+	dsn := os.Getenv("SQUIRREL_TEST_DSN")
+	if dsn == "" {
+		t.Skip("set SQUIRREL_TEST_DSN to run the MySQL or Dolt integration tests")
 	}
-
-	db, err := sql.Open(driver, dataSource)
-	if err != nil {
-		fmt.Printf("error opening database: %v\n", err)
-		os.Exit(-1)
-	}
+	db, err := sql.Open("mysql", dsn)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, db.Close()) })
 
 	_, err = db.Exec(testSchema)
-	if err != nil {
-		fmt.Printf("error creating test schema: %v\n", err)
-		os.Exit(-2)
-	}
-
-	defer func() {
-		_, err = db.Exec("DROP TABLE squirrel_integration")
-		fmt.Printf("error removing test schema: %v\n", err)
-	}()
-
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, err := db.Exec("DROP TABLE squirrel_integration")
+		assert.NoError(t, err)
+	})
 	_, err = db.Exec(testData)
-	if err != nil {
-		fmt.Printf("error inserting test data: %v\n", err)
-		os.Exit(-3)
-	}
-
-	sb = sqrl.StatementBuilder.RunWith(db)
-
-	if driver == "postgres" {
-		sb = sb.PlaceholderFormat(sqrl.Dollar)
-	}
-
-	os.Exit(m.Run())
+	require.NoError(t, err)
+	return squirrel.StatementBuilder.RunWith(db).Select("v").From("squirrel_integration").OrderBy("k")
 }
 
-func assertVals(t *testing.T, s sqrl.SelectBuilder, expected ...string) {
+func assertVals(t *testing.T, s squirrel.SelectBuilder, expected ...string) {
+	t.Helper()
 	rows, err := s.Query()
-	assert.NoError(t, err)
+	require.NoError(t, err)
 	defer rows.Close()
-
-	vals := make([]string, len(expected))
-	for i := range vals {
-		assert.True(t, rows.Next())
-		assert.NoError(t, rows.Scan(&vals[i]))
+	var vals []string
+	for rows.Next() {
+		var v string
+		require.NoError(t, rows.Scan(&v))
+		vals = append(vals, v)
 	}
-	assert.False(t, rows.Next())
-
-	if expected != nil {
-		assert.Equal(t, expected, vals)
-	}
+	require.NoError(t, rows.Err())
+	assert.Equal(t, expected, vals)
 }
 
 func TestSimpleSelect(t *testing.T) {
 	assertVals(
 		t,
-		sb.Select("v").From("squirrel_integration"),
-		"foo", "bar", "foo", "baz")
+		testSelect(t),
+		"foo", "foo", "bar", "baz")
 }
 
 func TestEq(t *testing.T) {
-	s := sb.Select("v").From("squirrel_integration")
-	assertVals(t, s.Where(sqrl.Eq{"k": 4}), "baz")
-	assertVals(t, s.Where(sqrl.NotEq{"k": 2}), "foo", "bar", "baz")
-	assertVals(t, s.Where(sqrl.Eq{"k": []int{1, 4}}), "foo", "baz")
-	assertVals(t, s.Where(sqrl.NotEq{"k": []int{1, 4}}), "bar", "foo")
-	assertVals(t, s.Where(sqrl.Eq{"k": nil}))
-	assertVals(t, s.Where(sqrl.NotEq{"k": nil}), "foo", "bar", "foo", "baz")
-	assertVals(t, s.Where(sqrl.Eq{"k": []int{}}))
-	assertVals(t, s.Where(sqrl.NotEq{"k": []int{}}), "foo", "bar", "foo", "baz")
+	s := testSelect(t)
+	assertVals(t, s.Where(squirrel.Eq{"k": 4}), "baz")
+	assertVals(t, s.Where(squirrel.NotEq{"k": 2}), "foo", "bar", "baz")
+	assertVals(t, s.Where(squirrel.Eq{"k": []int{1, 4}}), "foo", "baz")
+	assertVals(t, s.Where(squirrel.NotEq{"k": []int{1, 4}}), "foo", "bar")
+	assertVals(t, s.Where(squirrel.Eq{"k": nil}))
+	assertVals(t, s.Where(squirrel.NotEq{"k": nil}), "foo", "foo", "bar", "baz")
+	assertVals(t, s.Where(squirrel.Eq{"k": []int{}}))
+	assertVals(t, s.Where(squirrel.NotEq{"k": []int{}}), "foo", "foo", "bar", "baz")
 }
 
 func TestIneq(t *testing.T) {
-	s := sb.Select("v").From("squirrel_integration")
-	assertVals(t, s.Where(sqrl.Lt{"k": 3}), "foo", "foo")
-	assertVals(t, s.Where(sqrl.Gt{"k": 3}), "baz")
+	s := testSelect(t)
+	assertVals(t, s.Where(squirrel.Lt{"k": 3}), "foo", "foo")
+	assertVals(t, s.Where(squirrel.Gt{"k": 3}), "baz")
 }
 
 func TestConj(t *testing.T) {
-	s := sb.Select("v").From("squirrel_integration")
-	assertVals(t, s.Where(sqrl.And{sqrl.Gt{"k": 1}, sqrl.Lt{"k": 4}}), "bar", "foo")
-	assertVals(t, s.Where(sqrl.Or{sqrl.Gt{"k": 3}, sqrl.Lt{"k": 2}}), "foo", "baz")
+	s := testSelect(t)
+	assertVals(t, s.Where(squirrel.And{squirrel.Gt{"k": 1}, squirrel.Lt{"k": 4}}), "foo", "bar")
+	assertVals(t, s.Where(squirrel.Or{squirrel.Gt{"k": 3}, squirrel.Lt{"k": 2}}), "foo", "baz")
 }
 
 func TestContext(t *testing.T) {
-	s := sb.Select("v").From("squirrel_integration")
+	s := testSelect(t)
 	ctx := context.Background()
-	_, err := s.QueryContext(ctx)
-	assert.NoError(t, err)
+	rows, err := s.QueryContext(ctx)
+	if assert.NoError(t, err) {
+		assert.NoError(t, rows.Close())
+	}
 }

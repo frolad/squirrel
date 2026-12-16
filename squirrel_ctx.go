@@ -1,5 +1,3 @@
-// +build go1.8
-
 package squirrel
 
 import (
@@ -13,7 +11,7 @@ var NoContextSupport = errors.New("DB does not support Context")
 
 // ExecerContext is the interface that wraps the ExecContext method.
 //
-// Exec executes the given query as implemented by database/sql.ExecContext.
+// ExecContext runs a statement with a context.
 type ExecerContext interface {
 	ExecContext(ctx context.Context, query string, args ...interface{}) (sql.Result, error)
 }
@@ -68,7 +66,7 @@ func (r *stdsqlCtxRunner) QueryRowContext(ctx context.Context, query string, arg
 	return r.StdSqlCtx.QueryRowContext(ctx, query, args...)
 }
 
-// ExecContextWith ExecContexts the SQL returned by s with db.
+// ExecContextWith builds s and executes it using db and ctx.
 func ExecContextWith(ctx context.Context, db ExecerContext, s Sqlizer) (res sql.Result, err error) {
 	query, args, err := s.ToSql()
 	if err != nil {
@@ -77,7 +75,7 @@ func ExecContextWith(ctx context.Context, db ExecerContext, s Sqlizer) (res sql.
 	return db.ExecContext(ctx, query, args...)
 }
 
-// QueryContextWith QueryContexts the SQL returned by s with db.
+// QueryContextWith builds s and queries db with ctx. The caller must close the rows.
 func QueryContextWith(ctx context.Context, db QueryerContext, s Sqlizer) (rows *sql.Rows, err error) {
 	query, args, err := s.ToSql()
 	if err != nil {
@@ -86,7 +84,7 @@ func QueryContextWith(ctx context.Context, db QueryerContext, s Sqlizer) (rows *
 	return db.QueryContext(ctx, query, args...)
 }
 
-// QueryRowContextWith QueryRowContexts the SQL returned by s with db.
+// QueryRowContextWith queries db with ctx for the first row of s. Scan reports errors.
 func QueryRowContextWith(ctx context.Context, db QueryRowerContext, s Sqlizer) RowScanner {
 	query, args, err := s.ToSql()
 	return &Row{RowScanner: db.QueryRowContext(ctx, query, args...), err: err}

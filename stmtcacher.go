@@ -6,9 +6,9 @@ import (
 	"sync"
 )
 
-// Prepareer is the interface that wraps the Prepare method.
+// Preparer is the interface that wraps the Prepare method.
 //
-// Prepare executes the given query as implemented by database/sql.Prepare.
+// Prepare creates a prepared statement for later use.
 type Preparer interface {
 	Prepare(query string) (*sql.Stmt, error)
 }
@@ -21,13 +21,8 @@ type DBProxy interface {
 	Preparer
 }
 
-// NOTE: NewStmtCache is defined in stmtcacher_ctx.go (Go >= 1.8) or stmtcacher_noctx.go (Go < 1.8).
-
-// StmtCache wraps and delegates down to a Preparer type
-//
-// It also automatically prepares all statements sent to the underlying Preparer calls
-// for Exec, Query and QueryRow and caches the returns *sql.Stmt using the provided
-// query as the key. So that it can be automatically re-used.
+// StmtCache reuses prepared statements keyed by SQL text.
+// Call [StmtCache.Clear] to close all cached statements.
 type StmtCache struct {
 	prep  Preparer
 	cache map[string]*sql.Stmt
@@ -102,6 +97,7 @@ func (sc *StmtCache) Clear() (err error) {
 	return
 }
 
+// DBProxyBeginner is a [DBProxy] that can begin transactions.
 type DBProxyBeginner interface {
 	DBProxy
 	Begin() (*sql.Tx, error)
@@ -112,10 +108,12 @@ type stmtCacheProxy struct {
 	db *sql.DB
 }
 
+// NewStmtCacheProxy caches prepared statements and forwards Begin to db.
 func NewStmtCacheProxy(db *sql.DB) DBProxyBeginner {
 	return &stmtCacheProxy{DBProxy: NewStmtCache(db), db: db}
 }
 
+// Begin starts a transaction on the underlying database.
 func (sp *stmtCacheProxy) Begin() (*sql.Tx, error) {
 	return sp.db.Begin()
 }

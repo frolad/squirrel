@@ -6,23 +6,24 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"sort"
+	"regexp"
 	"strings"
 
 	"github.com/lann/builder"
 )
 
 type insertData struct {
-	PlaceholderFormat PlaceholderFormat
-	RunWith           BaseRunner
-	Prefixes          []Sqlizer
-	StatementKeyword  string
-	Options           []string
-	Into              string
-	Columns           []string
-	Values            [][]interface{}
-	Suffixes          []Sqlizer
-	Select            *SelectBuilder
+	DuplicateAlias   string
+	DuplicateUpdates []Sqlizer
+	RunWith          BaseRunner
+	Prefixes         []Sqlizer
+	StatementKeyword string
+	Options          []string
+	Into             string
+	Columns          []string
+	Values           [][]interface{}
+	Suffixes         []Sqlizer
+	Select           *SelectBuilder
 }
 
 func (d *insertData) Exec() (sql.Result, error) {
@@ -102,6 +103,21 @@ func (d *insertData) ToSql() (sqlStr string, args []interface{}, err error) {
 		return
 	}
 
+	if len(d.DuplicateUpdates) > 0 {
+		if d.StatementKeyword == "REPLACE" || d.Select != nil {
+			return "", nil, errors.New("row aliases require INSERT with VALUES")
+		}
+		if strings.EqualFold(strings.Trim(d.Into, "`"), strings.Trim(d.DuplicateAlias, "`")) {
+			return "", nil, errors.New("row alias must differ from the target table")
+		}
+		sql.WriteString(" AS ")
+		sql.WriteString(d.DuplicateAlias)
+		sql.WriteString(" ON DUPLICATE KEY UPDATE ")
+		args, err = appendToSql(d.DuplicateUpdates, sql, ", ", args)
+		if err != nil {
+			return
+		}
+	}
 	if len(d.Suffixes) > 0 {
 		sql.WriteString(" ")
 		args, err = appendToSql(d.Suffixes, sql, " ", args)
@@ -110,8 +126,7 @@ func (d *insertData) ToSql() (sqlStr string, args []interface{}, err error) {
 		}
 	}
 
-	sqlStr, err = d.PlaceholderFormat.ReplacePlaceholders(sql.String())
-	return
+	return sql.String(), args, nil
 }
 
 func (d *insertData) appendValuesToSQL(w io.Writer, args []interface{}) ([]interface{}, error) {
@@ -125,7 +140,7 @@ func (d *insertData) appendValuesToSQL(w io.Writer, args []interface{}) ([]inter
 	for r, row := range d.Values {
 		valueStrings := make([]string, len(row))
 		for v, val := range row {
-			if vs, ok := val.(Sqlizer); ok {
+			if vs, ok := scalarValue(val).(Sqlizer); ok {
 				vsql, vargs, err := vs.ToSql()
 				if err != nil {
 					return nil, err
@@ -170,14 +185,6 @@ func init() {
 	builder.Register(InsertBuilder{}, insertData{})
 }
 
-// Format methods
-
-// PlaceholderFormat sets PlaceholderFormat (e.g. Question or Dollar) for the
-// query.
-func (b InsertBuilder) PlaceholderFormat(f PlaceholderFormat) InsertBuilder {
-	return builder.Set(b, "PlaceholderFormat", f).(InsertBuilder)
-}
-
 // Runner methods
 
 // RunWith sets a Runner (like database/sql.DB) to be used with e.g. Exec.
@@ -185,32 +192,32 @@ func (b InsertBuilder) RunWith(runner BaseRunner) InsertBuilder {
 	return setRunWith(b, runner).(InsertBuilder)
 }
 
-// Exec builds and Execs the query with the Runner set by RunWith.
+// Exec runs the statement using the runner set by RunWith.
 func (b InsertBuilder) Exec() (sql.Result, error) {
 	data := builder.GetStruct(b).(insertData)
 	return data.Exec()
 }
 
-// Query builds and Querys the query with the Runner set by RunWith.
+// Query runs the statement using the configured runner. The caller must close the rows.
 func (b InsertBuilder) Query() (*sql.Rows, error) {
 	data := builder.GetStruct(b).(insertData)
 	return data.Query()
 }
 
-// QueryRow builds and QueryRows the query with the Runner set by RunWith.
+// QueryRow returns a scanner for the first row. Scan reports build and query errors.
 func (b InsertBuilder) QueryRow() RowScanner {
 	data := builder.GetStruct(b).(insertData)
 	return data.QueryRow()
 }
 
-// Scan is a shortcut for QueryRow().Scan.
+// Scan runs the query and reads the first row into dest.
 func (b InsertBuilder) Scan(dest ...interface{}) error {
 	return b.QueryRow().Scan(dest...)
 }
 
 // SQL methods
 
-// ToSql builds the query into a SQL string and bound args.
+// ToSql returns the SQL and its arguments in placeholder order without executing it.
 func (b InsertBuilder) ToSql() (string, []interface{}, error) {
 	data := builder.GetStruct(b).(insertData)
 	return data.ToSql()
@@ -251,7 +258,7 @@ func (b InsertBuilder) Columns(columns ...string) InsertBuilder {
 	return builder.Extend(b, "Columns", columns).(InsertBuilder)
 }
 
-// Values adds a single row's values to the query.
+// Values appends one row in column order. Each bare SELECT becomes a scalar subquery.
 func (b InsertBuilder) Values(values ...interface{}) InsertBuilder {
 	return builder.Append(b, "Values", values).(InsertBuilder)
 }
@@ -266,15 +273,10 @@ func (b InsertBuilder) SuffixExpr(expr Sqlizer) InsertBuilder {
 	return builder.Append(b, "Suffixes", expr).(InsertBuilder)
 }
 
-// SetMap set columns and values for insert builder from a map of column name and value
-// note that it will reset all previous columns and values was set if any
+// SetMap replaces previous columns and rows with a single row sorted by column name.
+// Each bare SELECT becomes a scalar subquery.
 func (b InsertBuilder) SetMap(clauses map[string]interface{}) InsertBuilder {
-	// Keep the columns in a consistent order by sorting the column key string.
-	cols := make([]string, 0, len(clauses))
-	for col := range clauses {
-		cols = append(cols, col)
-	}
-	sort.Strings(cols)
+	cols := getSortedKeys(clauses)
 
 	vals := make([]interface{}, 0, len(clauses))
 	for _, col := range cols {
@@ -287,12 +289,39 @@ func (b InsertBuilder) SetMap(clauses map[string]interface{}) InsertBuilder {
 	return b
 }
 
-// Select set Select clause for insert query
-// If Values and Select are used, then Select has higher priority
+// Select supplies rows from a query. It takes precedence over rows added by Values.
 func (b InsertBuilder) Select(sb SelectBuilder) InsertBuilder {
 	return builder.Set(b, "Select", &sb).(InsertBuilder)
 }
 
 func (b InsertBuilder) statementKeyword(keyword string) InsertBuilder {
 	return builder.Set(b, "StatementKeyword", keyword).(InsertBuilder)
+}
+
+var insertIdentifier = regexp.MustCompile("^" + identifier + "$")
+
+// OnDuplicateKeyUpdate sets the assignments to apply on a duplicate key.
+// The alias names the incoming row and must differ from the target table.
+// Use [Expr] to reference incoming values. Only INSERT with VALUES supports this form.
+//
+//	Insert("users").Columns("id", "name").Values(1, "Ada").
+//		OnDuplicateKeyUpdate("incoming", Eq{"name": Expr("incoming.name")})
+func (b InsertBuilder) OnDuplicateKeyUpdate(alias string, assignments Eq) InsertBuilder {
+	if _, ok := builder.Get(b, "DuplicateAlias"); ok {
+		return b.SuffixExpr(sqlError("duplicate ON DUPLICATE KEY UPDATE clause"))
+	}
+	if !insertIdentifier.MatchString(alias) || len(assignments) == 0 {
+		return b.SuffixExpr(sqlError("ON DUPLICATE KEY UPDATE requires a row alias and assignments"))
+	}
+	updates := make([]Sqlizer, 0, len(assignments))
+	for _, column := range getSortedKeys(assignments) {
+		if !insertIdentifier.MatchString(column) {
+			return b.SuffixExpr(sqlError("invalid column in ON DUPLICATE KEY UPDATE"))
+		}
+		value := Expr("?", scalarValue(assignments[column]))
+		updates = append(updates, ConcatExpr(column, " = ", value))
+	}
+
+	b = builder.Set(b, "DuplicateAlias", alias).(InsertBuilder)
+	return builder.Set(b, "DuplicateUpdates", updates).(InsertBuilder)
 }

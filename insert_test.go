@@ -8,24 +8,24 @@ import (
 
 func TestInsertBuilderToSql(t *testing.T) {
 	b := Insert("").
-		Prefix("WITH prefix AS ?", 0).
+		Prefix("/* batch */").
 		Into("a").
-		Options("DELAYED", "IGNORE").
+		Options("LOW_PRIORITY", "IGNORE").
 		Columns("b", "c").
 		Values(1, 2).
 		Values(3, Expr("? + 1", 4)).
-		Suffix("RETURNING ?", 5)
+		Suffix("/* done */")
 
 	sql, args, err := b.ToSql()
 	assert.NoError(t, err)
 
 	expectedSQL :=
-		"WITH prefix AS ? " +
-			"INSERT DELAYED IGNORE INTO a (b,c) VALUES (?,?),(?,? + 1) " +
-			"RETURNING ?"
+		"/* batch */ " +
+			"INSERT LOW_PRIORITY IGNORE INTO a (b,c) VALUES (?,?),(?,? + 1) " +
+			"/* done */"
 	assert.Equal(t, expectedSQL, sql)
 
-	expectedArgs := []interface{}{0, 1, 2, 3, 4, 5}
+	expectedArgs := []interface{}{1, 2, 3, 4}
 	assert.Equal(t, expectedArgs, args)
 }
 
@@ -44,16 +44,6 @@ func TestInsertBuilderMustSql(t *testing.T) {
 		}
 	}()
 	Insert("").MustSql()
-}
-
-func TestInsertBuilderPlaceholders(t *testing.T) {
-	b := Insert("test").Values(1, 2)
-
-	sql, _, _ := b.PlaceholderFormat(Question).ToSql()
-	assert.Equal(t, "INSERT INTO test VALUES (?,?)", sql)
-
-	sql, _, _ = b.PlaceholderFormat(Dollar).ToSql()
-	assert.Equal(t, "INSERT INTO test VALUES ($1,$2)", sql)
 }
 
 func TestInsertBuilderRunners(t *testing.T) {

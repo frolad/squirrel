@@ -1,6 +1,8 @@
-// Package squirrel provides a fluent SQL generator.
+// Package squirrel builds SQL for MySQL and Dolt.
 //
-// See https://github.com/Masterminds/squirrel for examples.
+// Each builder method returns a new value. Keep that value to retain the change.
+// Pass data as arguments to ? placeholders. Identifiers, aliases and raw SQL
+// fragments must come from trusted sources.
 package squirrel
 
 import (
@@ -18,12 +20,6 @@ import (
 // as passed to e.g. database/sql.Exec. It can also return an error.
 type Sqlizer interface {
 	ToSql() (string, []interface{}, error)
-}
-
-// rawSqlizer is expected to do what Sqlizer does, but without finalizing placeholders.
-// This is useful for nested queries.
-type rawSqlizer interface {
-	toSqlRaw() (string, []interface{}, error)
 }
 
 // Execer is the interface that wraps the Exec method.
@@ -137,18 +133,10 @@ func DebugSqlizer(s Sqlizer) string {
 		return fmt.Sprintf("[ToSql error: %s]", err)
 	}
 
-	var placeholder string
-	downCast, ok := s.(placeholderDebugger)
-	if !ok {
-		placeholder = "?"
-	} else {
-		placeholder = downCast.debugPlaceholder()
-	}
-	// TODO: dedupe this with placeholder.go
 	buf := &bytes.Buffer{}
 	i := 0
 	for {
-		p := strings.Index(sql, placeholder)
+		p := strings.IndexByte(sql, '?')
 		if p == -1 {
 			break
 		}

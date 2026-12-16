@@ -1,5 +1,3 @@
-// +build go1.8
-
 package squirrel
 
 import (
@@ -7,10 +5,9 @@ import (
 	"database/sql"
 )
 
-// PrepareerContext is the interface that wraps the Prepare and PrepareContext methods.
+// PreparerContext is the interface that wraps the Prepare and PrepareContext methods.
 //
-// Prepare executes the given query as implemented by database/sql.Prepare.
-// PrepareContext executes the given query as implemented by database/sql.PrepareContext.
+// PrepareContext uses the context while preparing the statement.
 type PreparerContext interface {
 	Preparer
 	PrepareContext(ctx context.Context, query string) (*sql.Stmt, error)
@@ -31,9 +28,9 @@ func NewStmtCache(prep PreparerContext) *StmtCache {
 	return &StmtCache{prep: prep, cache: make(map[string]*sql.Stmt)}
 }
 
-// NewStmtCacher is deprecated
+// NewStmtCacher wraps prep in a prepared statement cache.
 //
-// Use NewStmtCache instead
+// Deprecated: Use [NewStmtCache] instead.
 func NewStmtCacher(prep PreparerContext) DBProxyContext {
 	return NewStmtCache(prep)
 }

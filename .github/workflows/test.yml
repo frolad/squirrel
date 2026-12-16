@@ -1,0 +1,64 @@
+name: Test
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.x'
+          cache-dependency-path: '**/go.sum'
+
+      - name: Check generated tuples and module files
+        run: |
+          go generate github.com/frolad/squirrel
+          git diff --exit-code
+          go mod tidy -diff
+          go -C "$GITHUB_WORKSPACE/integration" mod tidy -diff
+
+      - name: Test builders
+        run: |
+          go vet github.com/frolad/squirrel/...
+          go test -race github.com/frolad/squirrel/...
+          go -C "$GITHUB_WORKSPACE/integration" vet github.com/frolad/squirrel/integration
+
+      - name: Test with MySQL 8.4
+        run: |
+          MYSQL_ROOT_PASSWORD="$(openssl rand -hex 24)"
+          export MYSQL_ROOT_PASSWORD
+          server=$(docker run --rm -d --tmpfs /var/lib/mysql -p 127.0.0.1::3306 \
+            --env MYSQL_ROOT_PASSWORD --env MYSQL_DATABASE=squirrel mysql:8.4)
+          trap 'docker stop "$server"' EXIT
+          for i in {1..60}; do
+            if docker exec "$server" mysqladmin ping -h 127.0.0.1 --silent; then break; fi
+            sleep 1
+          done
+          export SQUIRREL_TEST_DSN="root:$MYSQL_ROOT_PASSWORD@tcp($(docker port "$server" 3306/tcp))/squirrel"
+          go -C "$GITHUB_WORKSPACE/integration" test -count=2 github.com/frolad/squirrel/integration
+
+      - name: Test with Dolt 2.8.4
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 https://github.com/dolthub/dolt/releases/download/v2.8.4/dolt-linux-amd64.tar.gz -o "$RUNNER_TEMP/dolt.tar.gz"
+          echo "a495dad5d367267f518ed11b39632d7491602dc7dfa441adf3841c7d426eddbe  $RUNNER_TEMP/dolt.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/dolt.tar.gz"
+          dolt="$RUNNER_TEMP/dolt-linux-amd64/bin/dolt"
+          mkdir "$RUNNER_TEMP/squirrel"
+          cd "$RUNNER_TEMP/squirrel"
+          "$dolt" init --name tests --email tests@example.invalid
+          "$dolt" sql-server --host 127.0.0.1 --port 13307 &
+          server=$!
+          trap 'kill "$server"' EXIT
+          for i in {1..30}; do
+            if nc -z 127.0.0.1 13307; then break; fi
+            sleep 1
+          done
+          export SQUIRREL_TEST_DSN="root@tcp(127.0.0.1:13307)/squirrel"
+          go -C "$GITHUB_WORKSPACE/integration" test -count=2 github.com/frolad/squirrel/integration

@@ -10,20 +10,20 @@ import (
 )
 
 type selectData struct {
-	PlaceholderFormat PlaceholderFormat
-	RunWith           BaseRunner
-	Prefixes          []Sqlizer
-	Options           []string
-	Columns           []Sqlizer
-	From              Sqlizer
-	Joins             []Sqlizer
-	WhereParts        []Sqlizer
-	GroupBys          []string
-	HavingParts       []Sqlizer
-	OrderByParts      []Sqlizer
-	Limit             string
-	Offset            string
-	Suffixes          []Sqlizer
+	Rollup      bool
+	SetOps      []setOperation
+	CTEs        []Sqlizer
+	Recursive   bool
+	RunWith     BaseRunner
+	Prefixes    []Sqlizer
+	Options     []string
+	Columns     []Sqlizer
+	From        Sqlizer
+	Joins       []Sqlizer
+	WhereParts  []Sqlizer
+	GroupBys    []string
+	HavingParts []Sqlizer
+	selectTail
 }
 
 func (d *selectData) Exec() (sql.Result, error) {
@@ -52,16 +52,6 @@ func (d *selectData) QueryRow() RowScanner {
 }
 
 func (d *selectData) ToSql() (sqlStr string, args []interface{}, err error) {
-	sqlStr, args, err = d.toSqlRaw()
-	if err != nil {
-		return
-	}
-
-	sqlStr, err = d.PlaceholderFormat.ReplacePlaceholders(sqlStr)
-	return
-}
-
-func (d *selectData) toSqlRaw() (sqlStr string, args []interface{}, err error) {
 	if len(d.Columns) == 0 {
 		err = fmt.Errorf("select statements must have at least one result column")
 		return
@@ -69,15 +59,16 @@ func (d *selectData) toSqlRaw() (sqlStr string, args []interface{}, err error) {
 
 	sql := &bytes.Buffer{}
 
-	if len(d.Prefixes) > 0 {
-		args, err = appendToSql(d.Prefixes, sql, " ", args)
-		if err != nil {
-			return
-		}
-
-		sql.WriteString(" ")
+	args, err = appendPrefixes(sql, d.Prefixes, d.CTEs, d.Recursive)
+	if err != nil {
+		return
 	}
 
+	for i, op := range d.SetOps {
+		if op.groupLeft(i) {
+			sql.WriteString("( ")
+		}
+	}
 	sql.WriteString("SELECT ")
 
 	if len(d.Options) > 0 {
@@ -116,9 +107,16 @@ func (d *selectData) toSqlRaw() (sqlStr string, args []interface{}, err error) {
 		}
 	}
 
-	if len(d.GroupBys) > 0 {
+	if len(d.GroupBys) > 0 || d.Rollup {
+		groupBy := strings.Join(d.GroupBys, ", ")
+		if d.Rollup && strings.TrimSpace(groupBy) == "" {
+			return "", nil, fmt.Errorf("WITH ROLLUP requires GROUP BY")
+		}
 		sql.WriteString(" GROUP BY ")
-		sql.WriteString(strings.Join(d.GroupBys, ", "))
+		sql.WriteString(groupBy)
+		if d.Rollup {
+			sql.WriteString(" WITH ROLLUP")
+		}
 	}
 
 	if len(d.HavingParts) > 0 {
@@ -129,33 +127,34 @@ func (d *selectData) toSqlRaw() (sqlStr string, args []interface{}, err error) {
 		}
 	}
 
-	if len(d.OrderByParts) > 0 {
-		sql.WriteString(" ORDER BY ")
-		args, err = appendToSql(d.OrderByParts, sql, ", ", args)
-		if err != nil {
-			return
+	for i, op := range d.SetOps {
+		if op.groupLeft(i) {
+			args, err = op.leftTail.appendTo(sql, args)
+			if err != nil {
+				return
+			}
+			sql.WriteString(" )")
 		}
-	}
-
-	if len(d.Limit) > 0 {
-		sql.WriteString(" LIMIT ")
-		sql.WriteString(d.Limit)
-	}
-
-	if len(d.Offset) > 0 {
-		sql.WriteString(" OFFSET ")
-		sql.WriteString(d.Offset)
-	}
-
-	if len(d.Suffixes) > 0 {
-		sql.WriteString(" ")
-
-		args, err = appendToSql(d.Suffixes, sql, " ", args)
+		right := builder.GetStruct(op.right).(selectData)
+		rightSQL, rightArgs, err := right.ToSql()
 		if err != nil {
-			return
+			return "", nil, err
 		}
+		sql.WriteByte(' ')
+		sql.WriteString(setOperators[op.operator])
+		sql.WriteByte(' ')
+		if len(right.SetOps) > 0 || len(right.CTEs) > 0 || right.hasTail() {
+			sql.WriteString("(" + rightSQL + ")")
+		} else {
+			sql.WriteString(rightSQL)
+		}
+		args = append(args, rightArgs...)
 	}
 
+	args, err = d.selectTail.appendTo(sql, args)
+	if err != nil {
+		return
+	}
 	sqlStr = sql.String()
 	return
 }
@@ -169,14 +168,6 @@ func init() {
 	builder.Register(SelectBuilder{}, selectData{})
 }
 
-// Format methods
-
-// PlaceholderFormat sets PlaceholderFormat (e.g. Question or Dollar) for the
-// query.
-func (b SelectBuilder) PlaceholderFormat(f PlaceholderFormat) SelectBuilder {
-	return builder.Set(b, "PlaceholderFormat", f).(SelectBuilder)
-}
-
 // Runner methods
 
 // RunWith sets a Runner (like database/sql.DB) to be used with e.g. Exec.
@@ -187,40 +178,35 @@ func (b SelectBuilder) RunWith(runner BaseRunner) SelectBuilder {
 	return setRunWith(b, runner).(SelectBuilder)
 }
 
-// Exec builds and Execs the query with the Runner set by RunWith.
+// Exec runs the statement using the runner set by RunWith.
 func (b SelectBuilder) Exec() (sql.Result, error) {
 	data := builder.GetStruct(b).(selectData)
 	return data.Exec()
 }
 
-// Query builds and Querys the query with the Runner set by RunWith.
+// Query runs the statement using the configured runner. The caller must close the rows.
 func (b SelectBuilder) Query() (*sql.Rows, error) {
 	data := builder.GetStruct(b).(selectData)
 	return data.Query()
 }
 
-// QueryRow builds and QueryRows the query with the Runner set by RunWith.
+// QueryRow returns a scanner for the first row. Scan reports build and query errors.
 func (b SelectBuilder) QueryRow() RowScanner {
 	data := builder.GetStruct(b).(selectData)
 	return data.QueryRow()
 }
 
-// Scan is a shortcut for QueryRow().Scan.
+// Scan runs the query and reads the first row into dest.
 func (b SelectBuilder) Scan(dest ...interface{}) error {
 	return b.QueryRow().Scan(dest...)
 }
 
 // SQL methods
 
-// ToSql builds the query into a SQL string and bound args.
+// ToSql returns the SQL and its arguments in placeholder order without executing it.
 func (b SelectBuilder) ToSql() (string, []interface{}, error) {
 	data := builder.GetStruct(b).(selectData)
 	return data.ToSql()
-}
-
-func (b SelectBuilder) toSqlRaw() (string, []interface{}, error) {
-	data := builder.GetStruct(b).(selectData)
-	return data.toSqlRaw()
 }
 
 // MustSql builds the query into a SQL string and bound args.
@@ -262,19 +248,15 @@ func (b SelectBuilder) Columns(columns ...string) SelectBuilder {
 	return builder.Extend(b, "Columns", parts).(SelectBuilder)
 }
 
-// RemoveColumns remove all columns from query.
-// Must add a new column with Column or Columns methods, otherwise
-// return a error.
+// RemoveColumns clears the projection. Add at least one column before calling ToSql.
 func (b SelectBuilder) RemoveColumns() SelectBuilder {
 	return builder.Delete(b, "Columns").(SelectBuilder)
 }
 
-// Column adds a result column to the query.
-// Unlike Columns, Column accepts args which will be bound to placeholders in
-// the columns string, for example:
-//   Column("IF(col IN ("+squirrel.Placeholders(3)+"), 1, 0) as col", 1, 2, 3)
+// Column adds a result expression with optional bound arguments.
+// A [SelectBuilder] becomes a parenthesized scalar subquery.
 func (b SelectBuilder) Column(column interface{}, args ...interface{}) SelectBuilder {
-	return builder.Append(b, "Columns", newPart(column, args...)).(SelectBuilder)
+	return builder.Append(b, "Columns", newPart(scalarValue(column), args...)).(SelectBuilder)
 }
 
 // From sets the FROM clause of the query.
@@ -284,8 +266,6 @@ func (b SelectBuilder) From(from string) SelectBuilder {
 
 // FromSelect sets a subquery into the FROM clause of the query.
 func (b SelectBuilder) FromSelect(from SelectBuilder, alias string) SelectBuilder {
-	// Prevent misnumbered parameters in nested selects (#183).
-	from = from.PlaceholderFormat(Question)
 	return builder.Set(b, "From", Alias(from, alias)).(SelectBuilder)
 }
 
@@ -319,26 +299,10 @@ func (b SelectBuilder) CrossJoin(join string, rest ...interface{}) SelectBuilder
 	return b.JoinClause("CROSS JOIN "+join, rest...)
 }
 
-// Where adds an expression to the WHERE clause of the query.
-//
-// Expressions are ANDed together in the generated SQL.
-//
-// Where accepts several types for its pred argument:
-//
-// nil OR "" - ignored.
-//
-// string - SQL expression.
-// If the expression has SQL placeholders then a set of arguments must be passed
-// as well, one for each placeholder.
-//
-// map[string]interface{} OR Eq - map of SQL expressions to values. Each key is
-// transformed into an expression like "<key> = ?", with the corresponding value
-// bound to the placeholder. If the value is nil, the expression will be "<key>
-// IS NULL". If the value is an array or slice, the expression will be "<key> IN
-// (?,?,...)", with one placeholder for each item in the value. These expressions
-// are ANDed together.
-//
-// Where will panic if pred isn't any of the above types.
+// Where joins predicates with AND. Pass a SQL fragment and arguments,
+// a [Sqlizer], or a map as in [Eq]. A nil predicate or empty string is ignored.
+// For a map, nil values produce IS NULL and slices produce IN lists.
+// A []byte value binds as a single binary argument.
 func (b SelectBuilder) Where(pred interface{}, args ...interface{}) SelectBuilder {
 	if pred == nil || pred == "" {
 		return b
@@ -346,7 +310,8 @@ func (b SelectBuilder) Where(pred interface{}, args ...interface{}) SelectBuilde
 	return builder.Append(b, "WhereParts", newWherePart(pred, args...)).(SelectBuilder)
 }
 
-// GroupBy adds GROUP BY expressions to the query.
+// GroupBy appends grouping expressions in order. Repeated calls extend
+// the same GROUP BY clause.
 func (b SelectBuilder) GroupBy(groupBys ...string) SelectBuilder {
 	return builder.Extend(b, "GroupBys", groupBys).(SelectBuilder)
 }
@@ -358,7 +323,8 @@ func (b SelectBuilder) Having(pred interface{}, rest ...interface{}) SelectBuild
 	return builder.Append(b, "HavingParts", newWherePart(pred, rest...)).(SelectBuilder)
 }
 
-// OrderByClause adds ORDER BY clause to the query.
+// OrderByClause appends a SQL fragment with bound arguments or a [Sqlizer]
+// to the ORDER BY clause.
 func (b SelectBuilder) OrderByClause(pred interface{}, args ...interface{}) SelectBuilder {
 	return builder.Append(b, "OrderByParts", newPart(pred, args...)).(SelectBuilder)
 }
@@ -372,17 +338,17 @@ func (b SelectBuilder) OrderBy(orderBys ...string) SelectBuilder {
 	return b
 }
 
-// Limit sets a LIMIT clause on the query.
+// Limit sets the maximum number of rows to return, replacing any prior limit.
 func (b SelectBuilder) Limit(limit uint64) SelectBuilder {
 	return builder.Set(b, "Limit", fmt.Sprintf("%d", limit)).(SelectBuilder)
 }
 
-// Limit ALL allows to access all records with limit
+// RemoveLimit clears LIMIT and leaves OFFSET unchanged.
 func (b SelectBuilder) RemoveLimit() SelectBuilder {
 	return builder.Delete(b, "Limit").(SelectBuilder)
 }
 
-// Offset sets a OFFSET clause on the query.
+// Offset sets the number of rows to skip. MySQL requires a LIMIT with OFFSET.
 func (b SelectBuilder) Offset(offset uint64) SelectBuilder {
 	return builder.Set(b, "Offset", fmt.Sprintf("%d", offset)).(SelectBuilder)
 }
@@ -400,4 +366,67 @@ func (b SelectBuilder) Suffix(sql string, args ...interface{}) SelectBuilder {
 // SuffixExpr adds an expression to the end of the query
 func (b SelectBuilder) SuffixExpr(expr Sqlizer) SelectBuilder {
 	return builder.Append(b, "Suffixes", expr).(SelectBuilder)
+}
+
+// With adds a common table expression (CTE) backed by a SELECT or VALUES.
+// The name is trusted SQL and can include a column list, such as "people(id, name)".
+// Repeated calls add CTEs in declaration order.
+func (b SelectBuilder) With(name string, query CTESource) SelectBuilder {
+	return builder.Append(b, "CTEs", cte(name, query)).(SelectBuilder)
+}
+
+// WithRecursive adds a SELECT as a CTE and enables WITH RECURSIVE
+// for the entire clause. The query can reference its own name.
+func (b SelectBuilder) WithRecursive(name string, query SelectBuilder) SelectBuilder {
+	return builder.Set(b, "Recursive", true).(SelectBuilder).With(name, query)
+}
+
+type selectTail struct {
+	OrderByParts []Sqlizer
+	Limit        string
+	Offset       string
+	Suffixes     []Sqlizer
+}
+
+func (d selectTail) hasTail() bool {
+	return len(d.OrderByParts) > 0 || d.Limit != "" || d.Offset != "" || len(d.Suffixes) > 0
+}
+
+func (d selectTail) appendTo(sql *bytes.Buffer, args []any) ([]any, error) {
+	var err error
+	if len(d.OrderByParts) > 0 {
+		sql.WriteString(" ORDER BY ")
+		args, err = appendToSql(d.OrderByParts, sql, ", ", args)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	if len(d.Limit) > 0 {
+		sql.WriteString(" LIMIT ")
+		sql.WriteString(d.Limit)
+	}
+
+	if len(d.Offset) > 0 {
+		sql.WriteString(" OFFSET ")
+		sql.WriteString(d.Offset)
+	}
+
+	if len(d.Suffixes) > 0 {
+		sql.WriteString(" ")
+
+		args, err = appendToSql(d.Suffixes, sql, " ", args)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	return args, nil
+}
+
+// WithRollup adds subtotal and grand total rows using WITH ROLLUP.
+// It follows the last grouping expression, even if GroupBy is called again.
+// ToSql returns an error if no grouping expressions were supplied.
+func (b SelectBuilder) WithRollup() SelectBuilder {
+	return builder.Set(b, "Rollup", true).(SelectBuilder)
 }

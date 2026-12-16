@@ -1,14 +1,18 @@
-module github.com/Masterminds/squirrel/integration
+module github.com/frolad/squirrel/integration
 
-go 1.12
+go 1.27.0
 
 require (
-	github.com/Masterminds/squirrel v1.1.0
-	github.com/go-sql-driver/mysql v1.4.1
-	github.com/lib/pq v1.2.0
-	github.com/mattn/go-sqlite3 v1.13.0
-	github.com/stretchr/testify v1.4.0
-	google.golang.org/appengine v1.6.5 // indirect
+	github.com/frolad/squirrel v0.0.0
+	github.com/go-sql-driver/mysql v1.11.0
+	github.com/stretchr/testify v1.12.1
 )
 
-replace github.com/Masterminds/squirrel => ../
+require (
+	filippo.io/edwards25519 v1.2.0 // indirect
+	github.com/lann/builder v0.0.0-20180802200727-47ae307949d0 // indirect
+	github.com/lann/ps v0.0.0-20150810152359-62de8c46ede0 // indirect
+	go.yaml.in/yaml/v3 v3.0.5 // indirect
+)
+
+replace github.com/frolad/squirrel => ../

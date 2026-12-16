@@ -1,142 +1,124 @@
-[![Stability: Maintenance](https://masterminds.github.io/stability/maintenance.svg)](https://masterminds.github.io/stability/maintenance.html)
-### Squirrel is "complete".
-Bug fixes will still be merged (slowly). Bug reports are welcome, but I will not necessarily respond to them. If another fork (or substantially similar project) actively improves on what Squirrel does, let me know and I may link to it here.
+# Squirrel for MySQL and Dolt
 
+A Go 1.27 fork of [Masterminds/squirrel](https://github.com/Masterminds/squirrel).
+Import `github.com/frolad/squirrel` as `squirrel`. All builders use `?` placeholders.
 
-# Squirrel - fluent SQL generator for Go
-
-```go
-import "github.com/Masterminds/squirrel"
-```
-
-
-[![GoDoc](https://godoc.org/github.com/Masterminds/squirrel?status.png)](https://godoc.org/github.com/Masterminds/squirrel)
-[![Build Status](https://api.travis-ci.org/Masterminds/squirrel.svg?branch=master)](https://travis-ci.org/Masterminds/squirrel)
-
-**Squirrel is not an ORM.** For an application of Squirrel, check out
-[structable, a table-struct mapper](https://github.com/Masterminds/structable)
-
-
-Squirrel helps you build SQL queries from composable parts:
+## Build a query
 
 ```go
-import sq "github.com/Masterminds/squirrel"
+paid := squirrel.Select("user_id").From("orders").Where("status = ?", "paid")
+query := squirrel.Select("id", "name").From("users").
+    With("paid", paid).
+    Where(squirrel.In("id", squirrel.Select("user_id").From("paid"))).
+    Where(squirrel.BetweenValues("age", 18, 65)).
+    OrderBy("id").Limit(10)
 
-users := sq.Select("*").From("users").Join("emails USING (email_id)")
-
-active := users.Where(sq.Eq{"deleted_at": nil})
-
-sql, args, err := active.ToSql()
-
-sql == "SELECT * FROM users JOIN emails USING (email_id) WHERE deleted_at IS NULL"
+statement, args, err := query.ToSql()
 ```
-
-```go
-sql, args, err := sq.
-    Insert("users").Columns("name", "age").
-    Values("moe", 13).Values("larry", sq.Expr("? + 5", 12)).
-    ToSql()
-
-sql == "INSERT INTO users (name,age) VALUES (?,?),(?,? + 5)"
-```
-
-Squirrel can also execute queries directly:
-
-```go
-stooges := users.Where(sq.Eq{"username": []string{"moe", "larry", "curly", "shemp"}})
-three_stooges := stooges.Limit(3)
-rows, err := three_stooges.RunWith(db).Query()
-
-// Behaves like:
-rows, err := db.Query("SELECT * FROM users WHERE username IN (?,?,?,?) LIMIT 3",
-                      "moe", "larry", "curly", "shemp")
-```
-
-Squirrel makes conditional query building a breeze:
-
-```go
-if len(q) > 0 {
-    users = users.Where("name LIKE ?", fmt.Sprint("%", q, "%"))
-}
-```
-
-Squirrel wants to make your life easier:
-
-```go
-// StmtCache caches Prepared Stmts for you
-dbCache := sq.NewStmtCache(db)
-
-// StatementBuilder keeps your syntax neat
-mydb := sq.StatementBuilder.RunWith(dbCache)
-select_users := mydb.Select("*").From("users")
-```
-
-Squirrel loves PostgreSQL:
-
-```go
-psql := sq.StatementBuilder.PlaceholderFormat(sq.Dollar)
-
-// You use question marks for placeholders...
-sql, _, _ := psql.Select("*").From("elephants").Where("name IN (?,?)", "Dumbo", "Verna").ToSql()
-
-/// ...squirrel replaces them using PlaceholderFormat.
-sql == "SELECT * FROM elephants WHERE name IN ($1,$2)"
-
-
-/// You can retrieve id ...
-query := sq.Insert("nodes").
-    Columns("uuid", "type", "data").
-    Values(node.Uuid, node.Type, node.Data).
-    Suffix("RETURNING \"id\"").
-    RunWith(m.db).
-    PlaceholderFormat(sq.Dollar)
-
-query.QueryRow().Scan(&node.id)
-```
-
-You can escape question marks by inserting two question marks:
 
 ```sql
-SELECT * FROM nodes WHERE meta->'format' ??| array[?,?]
+WITH paid AS (SELECT user_id FROM orders WHERE status = ?)
+SELECT id, name FROM users
+WHERE id IN (SELECT user_id FROM paid) AND age BETWEEN ? AND ?
+ORDER BY id LIMIT 10
 ```
 
-will generate with the Dollar Placeholder:
+The arguments are `"paid"`, `18`, and `65`, in SQL order. Check `err` before using the
+statement and arguments with `database/sql`. To execute directly, use
+`query.RunWith(db).QueryContext(ctx)` and close the returned rows.
 
-```sql
-SELECT * FROM nodes WHERE meta->'format' ?| array[$1,$2]
+Methods return new builders. Keep the result of each call. Pass data as arguments.
+Use trusted SQL for table names, aliases, column names, join conditions and raw fragments.
+
+## Compose queries
+
+- `With` and `WithRecursive` add CTEs to SELECT, UPDATE and DELETE.
+  For INSERT … SELECT, attach the CTE to the SELECT.
+- `SetOp` accepts `Union`, `UnionAll`, `Intersect`, `IntersectAll`, `Except` and
+  `ExceptAll`. Operations run in call order. Add ordering or pagination before
+  `SetOp` to limit an operand, or afterward to limit the combined rows.
+- `JoinSelect` and `LeftJoinSelect` join a derived table. `JoinLateral` and
+  `LeftJoinLateral` let that table reference columns to its left.
+- `WithRollup` adds subtotals and a grand total to `GroupBy`.
+- `Exists`, `NotExists`, `In`, `NotIn`, `Between` and `NotBetween` accept subqueries.
+  For values of one scalar type, use `InList`, `NotInList`, `BetweenValues` and
+  `NotBetweenValues`.
+
+```go
+users := squirrel.Select("id").From("users").OrderBy("id").Limit(5)
+guests := squirrel.Select("id").From("guests")
+all := users.SetOp(squirrel.UnionAll, guests).OrderBy("id").Limit(10)
 ```
 
-## FAQ
+## Typed rows
 
-* **How can I build an IN query on composite keys / tuples, e.g. `WHERE (col1, col2) IN ((1,2),(3,4))`? ([#104](https://github.com/Masterminds/squirrel/issues/104))**
+`Tuple2` through `Tuple8` keep each column's Go type. The compiler checks tuple
+width, column count and consistent types across rows. Named scalar types,
+`[]byte` and `time.Time` are supported. A nil tuple pointer produces a `ToSql` error.
 
-    Squirrel does not explicitly support tuples, but you can get the same effect with e.g.:
+```go
+members := squirrel.TupleIn([2]string{"user_id", "role"},
+    squirrel.Tuple2(1, "owner"),
+    squirrel.Tuple2(2, "member"),
+)
+query := squirrel.Select("user_id").From("memberships").Where(members)
 
-    ```go
-    sq.Or{
-      sq.Eq{"col1": 1, "col2": 2},
-      sq.Eq{"col1": 3, "col2": 4}}
-    ```
+people := squirrel.ValuesRows(squirrel.Tuple2(1, "Ada")).Row(squirrel.Tuple2(2, "Lin"))
+names := squirrel.Select("name").From("people").With("people(id, name)", people)
+```
 
-    ```sql
-    WHERE (col1 = 1 AND col2 = 2) OR (col1 = 3 AND col2 = 4)
-    ```
+For rows containing SQL expressions, use `ValuesRow(1, "Ada").Row(2, squirrel.Expr("UPPER(?)", "lin"))`.
+Each row must have the same nonzero width. Inside a CTE, Squirrel wraps VALUES
+in a derived table for Dolt.
 
-    (which should produce the same query plan as the tuple version)
+## Writes
 
-* **Why doesn't `Eq{"mynumber": []uint8{1,2,3}}` turn into an `IN` query? ([#114](https://github.com/Masterminds/squirrel/issues/114))**
+```go
+upsert := squirrel.Insert("users").Columns("id", "name").Values(1, "Ada").
+    OnDuplicateKeyUpdate("incoming", squirrel.Eq{"name": squirrel.Expr("incoming.name")})
 
-    Values of type `[]byte` are handled specially by `database/sql`. In Go, [`byte` is just an alias of `uint8`](https://golang.org/pkg/builtin/#byte), so there is no way to distinguish `[]uint8` from `[]byte`.
+update := squirrel.Update("users AS u").
+    Join("orders o ON o.user_id = u.id AND o.status = ?", "paid").
+    Set("u.active", true)
 
-* **Some features are poorly documented!**
+deletion := squirrel.Delete("users AS u").
+    Join("orders o ON o.user_id = u.id AND o.status = ?", "void")
+```
 
-    This isn't a frequent complaints section!
+The joined DELETE targets only `u`. Joined writes reject ORDER BY and LIMIT.
+`OnDuplicateKeyUpdate` requires INSERT with VALUES and a distinct incoming row alias.
 
-* **Some features are poorly documented?**
+## Migrating from Masterminds
 
-    Yes. The tests should be considered a part of the documentation; take a look at those for ideas on how to express more complex queries.
+- Change the import to `github.com/frolad/squirrel`. Remove `PlaceholderFormat`
+  calls and use `?` for every bound argument.
+- Use `Like` or `NotLike` with an appropriate collation in place of `ILike` or `NotILike`.
+- Replace UPDATE FROM and UPDATE FROM SELECT with MySQL join syntax.
+  OFFSET is available on SELECT only. Pair it with LIMIT.
+- A bare SELECT in `Column`, `Set`, `SetMap` or `Values` is parenthesized as a
+  scalar subquery. `Insert(...).Select(...)` still provides the source rows.
+
+## Development
+
+Run these commands from the module root. The unit and compiler tests run without a database.
+
+```sh
+go generate github.com/frolad/squirrel
+go test -race github.com/frolad/squirrel/...
+go vet github.com/frolad/squirrel/...
+```
+
+The separate integration module uses the MySQL driver for both engines. Set
+`SQUIRREL_TEST_DSN` to a disposable database with permission to create and drop
+tables. The tests skip when the variable is unset. A pre-existing
+`squirrel_integration` table causes setup to fail and is left alone.
+
+```sh
+go -C "$PWD/integration" test -count=2 github.com/frolad/squirrel/integration
+```
+
+CI runs the integration suite against MySQL 8.4 and Dolt 2.8.4.
 
 ## License
 
-Squirrel is released under the
-[MIT License](http://www.opensource.org/licenses/MIT).
+MIT. The original copyright notices are preserved in the license.

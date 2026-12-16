@@ -5,51 +5,44 @@ import "github.com/lann/builder"
 // StatementBuilderType is the type of StatementBuilder.
 type StatementBuilderType builder.Builder
 
-// Select returns a SelectBuilder for this StatementBuilderType.
+// Select starts a SELECT with the given result columns.
 func (b StatementBuilderType) Select(columns ...string) SelectBuilder {
 	return SelectBuilder(b).Columns(columns...)
 }
 
-// Insert returns a InsertBuilder for this StatementBuilderType.
+// Insert starts an INSERT into the given table.
 func (b StatementBuilderType) Insert(into string) InsertBuilder {
 	return InsertBuilder(b).Into(into)
 }
 
-// Replace returns a InsertBuilder for this StatementBuilderType with the
-// statement keyword set to "REPLACE".
+// Replace starts a REPLACE into the given table using [InsertBuilder].
 func (b StatementBuilderType) Replace(into string) InsertBuilder {
 	return InsertBuilder(b).statementKeyword("REPLACE").Into(into)
 }
 
-// Update returns a UpdateBuilder for this StatementBuilderType.
+// Update starts an UPDATE of the given table.
 func (b StatementBuilderType) Update(table string) UpdateBuilder {
 	return UpdateBuilder(b).Table(table)
 }
 
-// Delete returns a DeleteBuilder for this StatementBuilderType.
+// Delete starts a DELETE from the given table.
 func (b StatementBuilderType) Delete(from string) DeleteBuilder {
 	return DeleteBuilder(b).From(from)
 }
 
-// PlaceholderFormat sets the PlaceholderFormat field for any child builders.
-func (b StatementBuilderType) PlaceholderFormat(f PlaceholderFormat) StatementBuilderType {
-	return builder.Set(b, "PlaceholderFormat", f).(StatementBuilderType)
-}
-
-// RunWith sets the RunWith field for any child builders.
+// RunWith sets the default runner for statements created by this builder.
 func (b StatementBuilderType) RunWith(runner BaseRunner) StatementBuilderType {
 	return setRunWith(b, runner).(StatementBuilderType)
 }
 
-// Where adds WHERE expressions to the query.
-//
-// See SelectBuilder.Where for more information.
+// Where adds a condition inherited by SELECT, UPDATE, and DELETE statements.
+// It accepts the same predicates as [SelectBuilder.Where].
 func (b StatementBuilderType) Where(pred interface{}, args ...interface{}) StatementBuilderType {
 	return builder.Append(b, "WhereParts", newWherePart(pred, args...)).(StatementBuilderType)
 }
 
 // StatementBuilder is a parent builder for other builders, e.g. SelectBuilder.
-var StatementBuilder = StatementBuilderType(builder.EmptyBuilder).PlaceholderFormat(Question)
+var StatementBuilder = StatementBuilderType(builder.EmptyBuilder)
 
 // Select returns a new SelectBuilder, optionally setting some result columns.
 //
@@ -82,13 +75,12 @@ func Update(table string) UpdateBuilder {
 
 // Delete returns a new DeleteBuilder with the given table name.
 //
-// See DeleteBuilder.Table.
+// See [DeleteBuilder.From].
 func Delete(from string) DeleteBuilder {
 	return StatementBuilder.Delete(from)
 }
 
-// Case returns a new CaseBuilder
-// "what" represents case value
+// Case starts a CASE expression. Pass an optional expression to compare against each WHEN value.
 func Case(what ...interface{}) CaseBuilder {
 	b := CaseBuilder(builder.EmptyBuilder)
 

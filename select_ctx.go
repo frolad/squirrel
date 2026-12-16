@@ -1,5 +1,3 @@
-// +build go1.8
-
 package squirrel
 
 import (
@@ -45,25 +43,25 @@ func (d *selectData) QueryRowContext(ctx context.Context) RowScanner {
 	return QueryRowContextWith(ctx, queryRower, d)
 }
 
-// ExecContext builds and ExecContexts the query with the Runner set by RunWith.
+// ExecContext runs the statement with ctx using the runner set by RunWith.
 func (b SelectBuilder) ExecContext(ctx context.Context) (sql.Result, error) {
 	data := builder.GetStruct(b).(selectData)
 	return data.ExecContext(ctx)
 }
 
-// QueryContext builds and QueryContexts the query with the Runner set by RunWith.
+// QueryContext runs the statement with ctx. The caller must close the rows.
 func (b SelectBuilder) QueryContext(ctx context.Context) (*sql.Rows, error) {
 	data := builder.GetStruct(b).(selectData)
 	return data.QueryContext(ctx)
 }
 
-// QueryRowContext builds and QueryRowContexts the query with the Runner set by RunWith.
+// QueryRowContext queries with ctx and defers errors until Scan.
 func (b SelectBuilder) QueryRowContext(ctx context.Context) RowScanner {
 	data := builder.GetStruct(b).(selectData)
 	return data.QueryRowContext(ctx)
 }
 
-// ScanContext is a shortcut for QueryRowContext().Scan.
+// ScanContext runs the query with ctx and reads the first row into dest.
 func (b SelectBuilder) ScanContext(ctx context.Context, dest ...interface{}) error {
 	return b.QueryRowContext(ctx).Scan(dest...)
 }

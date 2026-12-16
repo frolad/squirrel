@@ -16,12 +16,12 @@ func TestStatementBuilder(t *testing.T) {
 	assert.Equal(t, "SELECT test", db.LastExecSql)
 }
 
-func TestStatementBuilderPlaceholderFormat(t *testing.T) {
+func TestStatementBuilderParameters(t *testing.T) {
 	db := &DBStub{}
-	sb := StatementBuilder.RunWith(db).PlaceholderFormat(Dollar)
+	sb := StatementBuilder.RunWith(db)
 
-	sb.Select("test").Where("x = ?").Exec()
-	assert.Equal(t, "SELECT test WHERE x = $1", db.LastExecSql)
+	sb.Select("test").Where("x = ?", 1).Exec()
+	assert.Equal(t, "SELECT test WHERE x = ?", db.LastExecSql)
 }
 
 func TestRunWithDB(t *testing.T) {

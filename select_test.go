@@ -13,7 +13,7 @@ import (
 func TestSelectBuilderToSql(t *testing.T) {
 	subQ := Select("aa", "bb").From("dd")
 	b := Select("a", "b").
-		Prefix("WITH prefix AS ?", 0).
+		Prefix("WITH prefix AS (SELECT ? AS n)", 0).
 		Distinct().
 		Columns("c").
 		Column("IF(d IN ("+Placeholders(3)+"), 1, 0) as stat_column", 1, 2, 3).
@@ -44,7 +44,7 @@ func TestSelectBuilderToSql(t *testing.T) {
 	assert.NoError(t, err)
 
 	expectedSql :=
-		"WITH prefix AS ? " +
+		"WITH prefix AS (SELECT ? AS n) " +
 			"SELECT DISTINCT a, b, c, IF(d IN (?,?,?), 1, 0) as stat_column, a > ?, " +
 			"(b IN (?,?,?)) AS b_alias, " +
 			"(SELECT aa, bb FROM dd) AS subq " +
@@ -72,19 +72,17 @@ func TestSelectBuilderFromSelect(t *testing.T) {
 	assert.Equal(t, expectedArgs, args)
 }
 
-func TestSelectBuilderFromSelectNestedDollarPlaceholders(t *testing.T) {
+func TestSelectBuilderFromSelectNestedPlaceholders(t *testing.T) {
 	subQ := Select("c").
 		From("t").
-		Where(Gt{"c": 1}).
-		PlaceholderFormat(Dollar)
+		Where(Gt{"c": 1})
 	b := Select("c").
 		FromSelect(subQ, "subq").
-		Where(Lt{"c": 2}).
-		PlaceholderFormat(Dollar)
+		Where(Lt{"c": 2})
 	sql, args, err := b.ToSql()
 	assert.NoError(t, err)
 
-	expectedSql := "SELECT c FROM (SELECT c FROM t WHERE c > $1) AS subq WHERE c < $2"
+	expectedSql := "SELECT c FROM (SELECT c FROM t WHERE c > ?) AS subq WHERE c < ?"
 	assert.Equal(t, expectedSql, sql)
 
 	expectedArgs := []interface{}{1, 2}
@@ -94,22 +92,6 @@ func TestSelectBuilderFromSelectNestedDollarPlaceholders(t *testing.T) {
 func TestSelectBuilderToSqlErr(t *testing.T) {
 	_, _, err := Select().From("x").ToSql()
 	assert.Error(t, err)
-}
-
-func TestSelectBuilderPlaceholders(t *testing.T) {
-	b := Select("test").Where("x = ? AND y = ?")
-
-	sql, _, _ := b.PlaceholderFormat(Question).ToSql()
-	assert.Equal(t, "SELECT test WHERE x = ? AND y = ?", sql)
-
-	sql, _, _ = b.PlaceholderFormat(Dollar).ToSql()
-	assert.Equal(t, "SELECT test WHERE x = $1 AND y = $2", sql)
-
-	sql, _, _ = b.PlaceholderFormat(Colon).ToSql()
-	assert.Equal(t, "SELECT test WHERE x = :1 AND y = :2", sql)
-
-	sql, _, _ = b.PlaceholderFormat(AtP).ToSql()
-	assert.Equal(t, "SELECT test WHERE x = @p1 AND y = @p2", sql)
 }
 
 func TestSelectBuilderRunners(t *testing.T) {
@@ -189,10 +171,10 @@ func TestSelectBuilderNestedSelectJoin(t *testing.T) {
 }
 
 func TestSelectWithOptions(t *testing.T) {
-	sql, _, err := Select("*").From("foo").Distinct().Options("SQL_NO_CACHE").ToSql()
+	sql, _, err := Select("*").From("foo").Distinct().Options("SQL_SMALL_RESULT").ToSql()
 
 	assert.NoError(t, err)
-	assert.Equal(t, "SELECT DISTINCT SQL_NO_CACHE * FROM foo", sql)
+	assert.Equal(t, "SELECT DISTINCT SQL_SMALL_RESULT * FROM foo", sql)
 }
 
 func TestSelectWithRemoveLimit(t *testing.T) {
@@ -209,14 +191,14 @@ func TestSelectWithRemoveOffset(t *testing.T) {
 	assert.Equal(t, "SELECT * FROM foo", sql)
 }
 
-func TestSelectBuilderNestedSelectDollar(t *testing.T) {
-	nestedBuilder := StatementBuilder.PlaceholderFormat(Dollar).Select("*").Prefix("NOT EXISTS (").
+func TestSelectBuilderNestedSelect(t *testing.T) {
+	nestedBuilder := StatementBuilder.Select("*").Prefix("NOT EXISTS (").
 		From("bar").Where("y = ?", 42).Suffix(")")
-	outerSql, _, err := StatementBuilder.PlaceholderFormat(Dollar).Select("*").
+	outerSql, _, err := StatementBuilder.Select("*").
 		From("foo").Where("x = ?").Where(nestedBuilder).ToSql()
 
 	assert.NoError(t, err)
-	assert.Equal(t, "SELECT * FROM foo WHERE x = $1 AND NOT EXISTS ( SELECT * FROM bar WHERE y = $2 )", outerSql)
+	assert.Equal(t, "SELECT * FROM foo WHERE x = ? AND NOT EXISTS ( SELECT * FROM bar WHERE y = ? )", outerSql)
 }
 
 func TestSelectBuilderMustSql(t *testing.T) {
@@ -247,50 +229,47 @@ func TestSelectWithEmptyStringWhereClause(t *testing.T) {
 	assert.Equal(t, "SELECT * FROM users", sql)
 }
 
-func TestSelectSubqueryPlaceholderNumbering(t *testing.T) {
-	subquery := Select("a").Where("b = ?", 1).PlaceholderFormat(Dollar)
+func TestSelectSubqueryPlaceholders(t *testing.T) {
+	subquery := Select("a").Where("b = ?", 1)
 	with := subquery.Prefix("WITH a AS (").Suffix(")")
 
 	sql, args, err := Select("*").
 		PrefixExpr(with).
 		FromSelect(subquery, "q").
 		Where("c = ?", 2).
-		PlaceholderFormat(Dollar).
 		ToSql()
 	assert.NoError(t, err)
 
-	expectedSql := "WITH a AS ( SELECT a WHERE b = $1 ) SELECT * FROM (SELECT a WHERE b = $2) AS q WHERE c = $3"
+	expectedSql := "WITH a AS ( SELECT a WHERE b = ? ) SELECT * FROM (SELECT a WHERE b = ?) AS q WHERE c = ?"
 	assert.Equal(t, expectedSql, sql)
 	assert.Equal(t, []interface{}{1, 1, 2}, args)
 }
 
-func TestSelectSubqueryInConjunctionPlaceholderNumbering(t *testing.T) {
-	subquery := Select("a").Where(Eq{"b": 1}).Prefix("EXISTS(").Suffix(")").PlaceholderFormat(Dollar)
+func TestSelectSubqueryInConjunctionPlaceholders(t *testing.T) {
+	subquery := Select("a").Where(Eq{"b": 1}).Prefix("EXISTS(").Suffix(")")
 
 	sql, args, err := Select("*").
 		Where(Or{subquery}).
 		Where("c = ?", 2).
-		PlaceholderFormat(Dollar).
 		ToSql()
 	assert.NoError(t, err)
 
-	expectedSql := "SELECT * WHERE (EXISTS( SELECT a WHERE b = $1 )) AND c = $2"
+	expectedSql := "SELECT * WHERE (EXISTS( SELECT a WHERE b = ? )) AND c = ?"
 	assert.Equal(t, expectedSql, sql)
 	assert.Equal(t, []interface{}{1, 2}, args)
 }
 
-func TestSelectJoinClausePlaceholderNumbering(t *testing.T) {
-	subquery := Select("a").Where(Eq{"b": 2}).PlaceholderFormat(Dollar)
+func TestSelectJoinClausePlaceholders(t *testing.T) {
+	subquery := Select("a").Where(Eq{"b": 2})
 
 	sql, args, err := Select("t1.a").
 		From("t1").
 		Where(Eq{"a": 1}).
 		JoinClause(subquery.Prefix("JOIN (").Suffix(") t2 ON (t1.a = t2.a)")).
-		PlaceholderFormat(Dollar).
 		ToSql()
 	assert.NoError(t, err)
 
-	expectedSql := "SELECT t1.a FROM t1 JOIN ( SELECT a WHERE b = $1 ) t2 ON (t1.a = t2.a) WHERE a = $2"
+	expectedSql := "SELECT t1.a FROM t1 JOIN ( SELECT a WHERE b = ? ) t2 ON (t1.a = t2.a) WHERE a = ?"
 	assert.Equal(t, expectedSql, sql)
 	assert.Equal(t, []interface{}{2, 1}, args)
 }

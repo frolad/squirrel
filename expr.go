@@ -3,6 +3,7 @@ package squirrel
 import (
 	"bytes"
 	"database/sql/driver"
+	"errors"
 	"fmt"
 	"reflect"
 	"sort"
@@ -23,11 +24,13 @@ type expr struct {
 // Expr builds an expression from a SQL fragment and arguments.
 //
 // Ex:
-//     Expr("FROM_UNIXTIME(?)", t)
+//
+//	Expr("FROM_UNIXTIME(?)", t)
 func Expr(sql string, args ...interface{}) Sqlizer {
 	return expr{sql: sql, args: args}
 }
 
+// ToSql renders the SQL fragment with nested expressions expanded.
 func (e expr) ToSql() (sql string, args []interface{}, err error) {
 	simple := true
 	for _, arg := range e.args {
@@ -83,6 +86,7 @@ func (e expr) ToSql() (sql string, args []interface{}, err error) {
 
 type concatExpr []interface{}
 
+// ToSql renders the fragments in order without adding spaces.
 func (ce concatExpr) ToSql() (sql string, args []interface{}, err error) {
 	for _, part := range ce {
 		switch p := part.(type) {
@@ -105,8 +109,9 @@ func (ce concatExpr) ToSql() (sql string, args []interface{}, err error) {
 // ConcatExpr builds an expression by concatenating strings and other expressions.
 //
 // Ex:
-//     name_expr := Expr("CONCAT(?, ' ', ?)", firstName, lastName)
-//     ConcatExpr("COALESCE(full_name,", name_expr, ")")
+//
+//	name_expr := Expr("CONCAT(?, ' ', ?)", firstName, lastName)
+//	ConcatExpr("COALESCE(full_name,", name_expr, ")")
 func ConcatExpr(parts ...interface{}) concatExpr {
 	return concatExpr(parts)
 }
@@ -120,11 +125,13 @@ type aliasExpr struct {
 // Alias allows to define alias for column in SelectBuilder. Useful when column is
 // defined as complex expression like IF or CASE
 // Ex:
-//		.Column(Alias(caseStmt, "case_column"))
+//
+//	.Column(Alias(caseStmt, "case_column"))
 func Alias(expr Sqlizer, alias string) aliasExpr {
 	return aliasExpr{expr, alias}
 }
 
+// ToSql renders a parenthesized expression with its alias.
 func (e aliasExpr) ToSql() (sql string, args []interface{}, err error) {
 	sql, args, err = e.expr.ToSql()
 	if err == nil {
@@ -206,22 +213,26 @@ func (eq Eq) toSQL(useNotOpr bool) (sql string, args []interface{}, err error) {
 	return
 }
 
+// ToSql renders equality, IN, and IS NULL conditions.
 func (eq Eq) ToSql() (sql string, args []interface{}, err error) {
 	return eq.toSQL(false)
 }
 
 // NotEq is syntactic sugar for use with Where/Having/Set methods.
 // Ex:
-//     .Where(NotEq{"id": 1}) == "id <> 1"
+//
+//	.Where(NotEq{"id": 1}) == "id <> 1"
 type NotEq Eq
 
+// ToSql renders inequality, NOT IN, and IS NOT NULL conditions.
 func (neq NotEq) ToSql() (sql string, args []interface{}, err error) {
 	return Eq(neq).toSQL(true)
 }
 
 // Like is syntactic sugar for use with LIKE conditions.
 // Ex:
-//     .Where(Like{"name": "%irrel"})
+//
+//	.Where(Like{"name": "%irrel"})
 type Like map[string]interface{}
 
 func (lk Like) toSql(opr string) (sql string, args []interface{}, err error) {
@@ -254,40 +265,26 @@ func (lk Like) toSql(opr string) (sql string, args []interface{}, err error) {
 	return
 }
 
+// ToSql renders LIKE comparisons.
 func (lk Like) ToSql() (sql string, args []interface{}, err error) {
 	return lk.toSql("LIKE")
 }
 
 // NotLike is syntactic sugar for use with LIKE conditions.
 // Ex:
-//     .Where(NotLike{"name": "%irrel"})
+//
+//	.Where(NotLike{"name": "%irrel"})
 type NotLike Like
 
+// ToSql renders NOT LIKE comparisons.
 func (nlk NotLike) ToSql() (sql string, args []interface{}, err error) {
 	return Like(nlk).toSql("NOT LIKE")
 }
 
-// ILike is syntactic sugar for use with ILIKE conditions.
-// Ex:
-//    .Where(ILike{"name": "sq%"})
-type ILike Like
-
-func (ilk ILike) ToSql() (sql string, args []interface{}, err error) {
-	return Like(ilk).toSql("ILIKE")
-}
-
-// NotILike is syntactic sugar for use with ILIKE conditions.
-// Ex:
-//    .Where(NotILike{"name": "sq%"})
-type NotILike Like
-
-func (nilk NotILike) ToSql() (sql string, args []interface{}, err error) {
-	return Like(nilk).toSql("NOT ILIKE")
-}
-
 // Lt is syntactic sugar for use with Where/Having/Set methods.
 // Ex:
-//     .Where(Lt{"id": 1})
+//
+//	.Where(Lt{"id": 1})
 type Lt map[string]interface{}
 
 func (lt Lt) toSql(opposite, orEq bool) (sql string, args []interface{}, err error) {
@@ -333,33 +330,40 @@ func (lt Lt) toSql(opposite, orEq bool) (sql string, args []interface{}, err err
 	return
 }
 
+// ToSql renders less-than comparisons.
 func (lt Lt) ToSql() (sql string, args []interface{}, err error) {
 	return lt.toSql(false, false)
 }
 
 // LtOrEq is syntactic sugar for use with Where/Having/Set methods.
 // Ex:
-//     .Where(LtOrEq{"id": 1}) == "id <= 1"
+//
+//	.Where(LtOrEq{"id": 1}) == "id <= 1"
 type LtOrEq Lt
 
+// ToSql renders less-than-or-equal comparisons.
 func (ltOrEq LtOrEq) ToSql() (sql string, args []interface{}, err error) {
 	return Lt(ltOrEq).toSql(false, true)
 }
 
 // Gt is syntactic sugar for use with Where/Having/Set methods.
 // Ex:
-//     .Where(Gt{"id": 1}) == "id > 1"
+//
+//	.Where(Gt{"id": 1}) == "id > 1"
 type Gt Lt
 
+// ToSql renders greater-than comparisons.
 func (gt Gt) ToSql() (sql string, args []interface{}, err error) {
 	return Lt(gt).toSql(true, false)
 }
 
 // GtOrEq is syntactic sugar for use with Where/Having/Set methods.
 // Ex:
-//     .Where(GtOrEq{"id": 1}) == "id >= 1"
+//
+//	.Where(GtOrEq{"id": 1}) == "id >= 1"
 type GtOrEq Lt
 
+// ToSql renders greater-than-or-equal comparisons.
 func (gtOrEq GtOrEq) ToSql() (sql string, args []interface{}, err error) {
 	return Lt(gtOrEq).toSql(true, true)
 }
@@ -372,7 +376,7 @@ func (c conj) join(sep, defaultExpr string) (sql string, args []interface{}, err
 	}
 	var sqlParts []string
 	for _, sqlizer := range c {
-		partSQL, partArgs, err := nestedToSql(sqlizer)
+		partSQL, partArgs, err := sqlizer.ToSql()
 		if err != nil {
 			return "", nil, err
 		}
@@ -390,6 +394,7 @@ func (c conj) join(sep, defaultExpr string) (sql string, args []interface{}, err
 // And conjunction Sqlizers
 type And conj
 
+// ToSql renders a parenthesized conjunction, or true for an empty list.
 func (a And) ToSql() (string, []interface{}, error) {
 	return conj(a).join(" AND ", sqlTrue)
 }
@@ -397,6 +402,7 @@ func (a And) ToSql() (string, []interface{}, error) {
 // Or conjunction Sqlizers
 type Or conj
 
+// ToSql renders a parenthesized disjunction, or false for an empty list.
 func (o Or) ToSql() (string, []interface{}, error) {
 	return conj(o).join(" OR ", sqlFalse)
 }
@@ -416,4 +422,34 @@ func isListType(val interface{}) bool {
 	}
 	valVal := reflect.ValueOf(val)
 	return valVal.Kind() == reflect.Array || valVal.Kind() == reflect.Slice
+}
+
+func scalarSubquery(value any) Sqlizer {
+	var query SelectBuilder
+	switch v := value.(type) {
+	case SelectBuilder:
+		query = v
+	case *SelectBuilder:
+		// A nil pointer follows the empty SELECT error path in ToSql.
+		if v != nil {
+			query = *v
+		}
+	default:
+		return nil
+	}
+	return ConcatExpr("(", query, ")")
+}
+
+func scalarValue(value any) any {
+	if subquery := scalarSubquery(value); subquery != nil {
+		return subquery
+	}
+	return value
+}
+
+type sqlError string
+
+// ToSql reports a validation error deferred until the statement is built.
+func (e sqlError) ToSql() (string, []any, error) {
+	return "", nil, errors.New(string(e))
 }

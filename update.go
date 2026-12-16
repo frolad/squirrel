@@ -4,24 +4,23 @@ import (
 	"bytes"
 	"database/sql"
 	"fmt"
-	"sort"
 	"strings"
 
 	"github.com/lann/builder"
 )
 
 type updateData struct {
-	PlaceholderFormat PlaceholderFormat
-	RunWith           BaseRunner
-	Prefixes          []Sqlizer
-	Table             string
-	SetClauses        []setClause
-	From              Sqlizer
-	WhereParts        []Sqlizer
-	OrderBys          []string
-	Limit             string
-	Offset            string
-	Suffixes          []Sqlizer
+	Joins      []Sqlizer
+	CTEs       []Sqlizer
+	Recursive  bool
+	RunWith    BaseRunner
+	Prefixes   []Sqlizer
+	Table      string
+	SetClauses []setClause
+	WhereParts []Sqlizer
+	OrderBys   []string
+	Limit      string
+	Suffixes   []Sqlizer
 }
 
 type setClause struct {
@@ -55,7 +54,7 @@ func (d *updateData) QueryRow() RowScanner {
 }
 
 func (d *updateData) ToSql() (sqlStr string, args []interface{}, err error) {
-	if len(d.Table) == 0 {
+	if strings.TrimSpace(d.Table) == "" {
 		err = fmt.Errorf("update statements must specify a table")
 		return
 	}
@@ -66,32 +65,34 @@ func (d *updateData) ToSql() (sqlStr string, args []interface{}, err error) {
 
 	sql := &bytes.Buffer{}
 
-	if len(d.Prefixes) > 0 {
-		args, err = appendToSql(d.Prefixes, sql, " ", args)
-		if err != nil {
-			return
-		}
-
-		sql.WriteString(" ")
+	args, err = appendPrefixes(sql, d.Prefixes, d.CTEs, d.Recursive)
+	if err != nil {
+		return
 	}
 
 	sql.WriteString("UPDATE ")
 	sql.WriteString(d.Table)
+	if len(d.Joins) > 0 {
+		if len(d.OrderBys) > 0 || d.Limit != "" {
+			return "", nil, fmt.Errorf("joined UPDATE cannot use ORDER BY or LIMIT")
+		}
+		sql.WriteByte(' ')
+		args, err = appendToSql(d.Joins, sql, " ", args)
+		if err != nil {
+			return
+		}
+	}
 
 	sql.WriteString(" SET ")
 	setSqls := make([]string, len(d.SetClauses))
 	for i, setClause := range d.SetClauses {
 		var valSql string
-		if vs, ok := setClause.value.(Sqlizer); ok {
+		if vs, ok := scalarValue(setClause.value).(Sqlizer); ok {
 			vsql, vargs, err := vs.ToSql()
 			if err != nil {
 				return "", nil, err
 			}
-			if _, ok := vs.(SelectBuilder); ok {
-				valSql = fmt.Sprintf("(%s)", vsql)
-			} else {
-				valSql = vsql
-			}
+			valSql = vsql
 			args = append(args, vargs...)
 		} else {
 			valSql = "?"
@@ -100,14 +101,6 @@ func (d *updateData) ToSql() (sqlStr string, args []interface{}, err error) {
 		setSqls[i] = fmt.Sprintf("%s = %s", setClause.column, valSql)
 	}
 	sql.WriteString(strings.Join(setSqls, ", "))
-
-	if d.From != nil {
-		sql.WriteString(" FROM ")
-		args, err = appendToSql([]Sqlizer{d.From}, sql, "", args)
-		if err != nil {
-			return
-		}
-	}
 
 	if len(d.WhereParts) > 0 {
 		sql.WriteString(" WHERE ")
@@ -127,11 +120,6 @@ func (d *updateData) ToSql() (sqlStr string, args []interface{}, err error) {
 		sql.WriteString(d.Limit)
 	}
 
-	if len(d.Offset) > 0 {
-		sql.WriteString(" OFFSET ")
-		sql.WriteString(d.Offset)
-	}
-
 	if len(d.Suffixes) > 0 {
 		sql.WriteString(" ")
 		args, err = appendToSql(d.Suffixes, sql, " ", args)
@@ -140,8 +128,7 @@ func (d *updateData) ToSql() (sqlStr string, args []interface{}, err error) {
 		}
 	}
 
-	sqlStr, err = d.PlaceholderFormat.ReplacePlaceholders(sql.String())
-	return
+	return sql.String(), args, nil
 }
 
 // Builder
@@ -153,14 +140,6 @@ func init() {
 	builder.Register(UpdateBuilder{}, updateData{})
 }
 
-// Format methods
-
-// PlaceholderFormat sets PlaceholderFormat (e.g. Question or Dollar) for the
-// query.
-func (b UpdateBuilder) PlaceholderFormat(f PlaceholderFormat) UpdateBuilder {
-	return builder.Set(b, "PlaceholderFormat", f).(UpdateBuilder)
-}
-
 // Runner methods
 
 // RunWith sets a Runner (like database/sql.DB) to be used with e.g. Exec.
@@ -168,29 +147,32 @@ func (b UpdateBuilder) RunWith(runner BaseRunner) UpdateBuilder {
 	return setRunWith(b, runner).(UpdateBuilder)
 }
 
-// Exec builds and Execs the query with the Runner set by RunWith.
+// Exec runs the statement using the runner set by RunWith.
 func (b UpdateBuilder) Exec() (sql.Result, error) {
 	data := builder.GetStruct(b).(updateData)
 	return data.Exec()
 }
 
+// Query runs the statement using the configured runner. The caller must close the rows.
 func (b UpdateBuilder) Query() (*sql.Rows, error) {
 	data := builder.GetStruct(b).(updateData)
 	return data.Query()
 }
 
+// QueryRow returns a scanner for the first row. Scan reports build and query errors.
 func (b UpdateBuilder) QueryRow() RowScanner {
 	data := builder.GetStruct(b).(updateData)
 	return data.QueryRow()
 }
 
+// Scan runs the query and reads the first row into dest.
 func (b UpdateBuilder) Scan(dest ...interface{}) error {
 	return b.QueryRow().Scan(dest...)
 }
 
 // SQL methods
 
-// ToSql builds the query into a SQL string and bound args.
+// ToSql returns the SQL and its arguments in placeholder order without executing it.
 func (b UpdateBuilder) ToSql() (string, []interface{}, error) {
 	data := builder.GetStruct(b).(updateData)
 	return data.ToSql()
@@ -221,43 +203,22 @@ func (b UpdateBuilder) Table(table string) UpdateBuilder {
 	return builder.Set(b, "Table", table).(UpdateBuilder)
 }
 
-// Set adds SET clauses to the query.
+// Set appends a column assignment. A bare SELECT becomes a scalar subquery.
 func (b UpdateBuilder) Set(column string, value interface{}) UpdateBuilder {
 	return builder.Append(b, "SetClauses", setClause{column: column, value: value}).(UpdateBuilder)
 }
 
-// SetMap is a convenience method which calls .Set for each key/value pair in clauses.
+// SetMap appends assignments in column name order using [UpdateBuilder.Set].
 func (b UpdateBuilder) SetMap(clauses map[string]interface{}) UpdateBuilder {
-	keys := make([]string, len(clauses))
-	i := 0
-	for key := range clauses {
-		keys[i] = key
-		i++
-	}
-	sort.Strings(keys)
-	for _, key := range keys {
+	for _, key := range getSortedKeys(clauses) {
 		val, _ := clauses[key]
 		b = b.Set(key, val)
 	}
 	return b
 }
 
-// From adds FROM clause to the query
-// FROM is valid construct in postgresql only.
-func (b UpdateBuilder) From(from string) UpdateBuilder {
-	return builder.Set(b, "From", newPart(from)).(UpdateBuilder)
-}
-
-// FromSelect sets a subquery into the FROM clause of the query.
-func (b UpdateBuilder) FromSelect(from SelectBuilder, alias string) UpdateBuilder {
-	// Prevent misnumbered parameters in nested selects (#183).
-	from = from.PlaceholderFormat(Question)
-	return builder.Set(b, "From", Alias(from, alias)).(UpdateBuilder)
-}
-
-// Where adds WHERE expressions to the query.
-//
-// See SelectBuilder.Where for more information.
+// Where adds a condition, combining repeated calls with AND.
+// Pass SQL with ? placeholders and arguments, a [Sqlizer], or a map as in [Eq].
 func (b UpdateBuilder) Where(pred interface{}, args ...interface{}) UpdateBuilder {
 	return builder.Append(b, "WhereParts", newWherePart(pred, args...)).(UpdateBuilder)
 }
@@ -267,14 +228,9 @@ func (b UpdateBuilder) OrderBy(orderBys ...string) UpdateBuilder {
 	return builder.Extend(b, "OrderBys", orderBys).(UpdateBuilder)
 }
 
-// Limit sets a LIMIT clause on the query.
+// Limit caps the number of rows affected by a single-table write. Joined writes reject LIMIT.
 func (b UpdateBuilder) Limit(limit uint64) UpdateBuilder {
 	return builder.Set(b, "Limit", fmt.Sprintf("%d", limit)).(UpdateBuilder)
-}
-
-// Offset sets a OFFSET clause on the query.
-func (b UpdateBuilder) Offset(offset uint64) UpdateBuilder {
-	return builder.Set(b, "Offset", fmt.Sprintf("%d", offset)).(UpdateBuilder)
 }
 
 // Suffix adds an expression to the end of the query
@@ -285,4 +241,16 @@ func (b UpdateBuilder) Suffix(sql string, args ...interface{}) UpdateBuilder {
 // SuffixExpr adds an expression to the end of the query
 func (b UpdateBuilder) SuffixExpr(expr Sqlizer) UpdateBuilder {
 	return builder.Append(b, "Suffixes", expr).(UpdateBuilder)
+}
+
+// With adds a SELECT or VALUES expression that the UPDATE can reference
+// by name. The name is trusted SQL and may include a column list.
+func (b UpdateBuilder) With(name string, query CTESource) UpdateBuilder {
+	return builder.Append(b, "CTEs", cte(name, query)).(UpdateBuilder)
+}
+
+// WithRecursive adds a CTE that can reference itself and enables
+// WITH RECURSIVE for the UPDATE.
+func (b UpdateBuilder) WithRecursive(name string, query SelectBuilder) UpdateBuilder {
+	return builder.Set(b, "Recursive", true).(UpdateBuilder).With(name, query)
 }
