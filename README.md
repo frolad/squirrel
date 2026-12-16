@@ -108,10 +108,23 @@ go test -race github.com/frolad/squirrel/...
 go vet github.com/frolad/squirrel/...
 ```
 
+The normal test run includes the fuzz seeds. To explore more inputs and measure
+query rendering time and allocations, run each command separately.
+
+```sh
+go test -run '^$' -fuzz '^FuzzValuesRowBindings$' -fuzztime=30s github.com/frolad/squirrel
+go test -run '^$' -fuzz '^FuzzSetOperations$' -fuzztime=30s github.com/frolad/squirrel
+go test -run '^$' -bench '^Benchmark(SelectToSQL|TupleBuilders)$' -benchmem github.com/frolad/squirrel
+```
+
+The SELECT benchmarks render prebuilt queries. The tuple benchmarks build and
+render predicates and VALUES statements for 1, 100 and 1,000 rows.
+
 The separate integration module uses the MySQL driver for both engines. Set
 `SQUIRREL_TEST_DSN` to a disposable database with permission to create and drop
-tables. The tests skip when the variable is unset. A pre-existing
-`squirrel_integration` table causes setup to fail and is left alone.
+tables. The tests skip when the variable is unset. The suite uses
+`squirrel_integration` and, for joined writes, `squirrel_matches`. Each test
+fails setup if a required table already exists and drops only tables it created.
 
 ```sh
 go -C "$PWD/integration" test -count=2 github.com/frolad/squirrel/integration

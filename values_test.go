@@ -111,3 +111,14 @@ func TestValuesRowsChainNilPointer(t *testing.T) {
 		return squirrel.ValuesRows(&first).Row(nil)
 	})
 }
+
+func TestValuesRowScalarSubqueries(t *testing.T) {
+	first := squirrel.Select("MAX(id)").From("orders").Where("team_id = ?", 3)
+	last := squirrel.Select("MIN(id)").From("archive").Where("team_id = ?", 4)
+	fields := []any{1, first, "active", &last}
+	rows := squirrel.ValuesRow(fields...)
+	checkSQL(t, rows, "VALUES ROW(?,(SELECT MAX(id) FROM orders WHERE team_id = ?),?,(SELECT MIN(id) FROM archive WHERE team_id = ?))", 1, 3, "active", 4)
+	if _, ok := fields[1].(squirrel.SelectBuilder); !ok || fields[3] != &last {
+		t.Fatal("ValuesRow replaced a subquery in the caller's slice")
+	}
+}

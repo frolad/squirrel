@@ -12,19 +12,15 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const (
-	testSchema = `
-		CREATE TABLE squirrel_integration ( k INT PRIMARY KEY, v TEXT )`
-	testData = `
+const testData = `
 		INSERT INTO squirrel_integration VALUES
 			(1, 'foo'),
 			(3, 'bar'),
 			(2, 'foo'),
 			(4, 'baz')
 		`
-)
 
-func testSelect(t *testing.T) squirrel.SelectBuilder {
+func testDB(t *testing.T) *sql.DB {
 	t.Helper()
 	dsn := os.Getenv("SQUIRREL_TEST_DSN")
 	if dsn == "" {
@@ -34,15 +30,25 @@ func testSelect(t *testing.T) squirrel.SelectBuilder {
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, db.Close()) })
 
-	_, err = db.Exec(testSchema)
-	require.NoError(t, err)
-	t.Cleanup(func() {
-		_, err := db.Exec("DROP TABLE squirrel_integration")
-		assert.NoError(t, err)
-	})
+	createTestTable(t, db, "squirrel_integration")
 	_, err = db.Exec(testData)
 	require.NoError(t, err)
-	return squirrel.StatementBuilder.RunWith(db).Select("v").From("squirrel_integration").OrderBy("k")
+	return db
+}
+
+func createTestTable(t *testing.T, db *sql.DB, name string) {
+	t.Helper()
+	_, err := db.Exec("CREATE TABLE " + name + " (k INT PRIMARY KEY, v TEXT)")
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, err := db.Exec("DROP TABLE " + name)
+		assert.NoError(t, err)
+	})
+}
+
+func testSelect(t *testing.T) squirrel.SelectBuilder {
+	t.Helper()
+	return squirrel.StatementBuilder.RunWith(testDB(t)).Select("v").From("squirrel_integration").OrderBy("k")
 }
 
 func assertVals(t *testing.T, s squirrel.SelectBuilder, expected ...string) {
