@@ -385,6 +385,18 @@ func TestSqlLtOrder(t *testing.T) {
 	assert.Equal(t, expectedArgs, args)
 }
 
+func TestSqlLikeOrder(t *testing.T) {
+	b := Like{"a": "1%", "b": "2%", "c": "3%"}
+	sql, args, err := b.ToSql()
+	assert.NoError(t, err)
+
+	expectedSql := "a LIKE ? AND b LIKE ? AND c LIKE ?"
+	assert.Equal(t, expectedSql, sql)
+
+	expectedArgs := []interface{}{"1%", "2%", "3%"}
+	assert.Equal(t, expectedArgs, args)
+}
+
 func TestExprEscaped(t *testing.T) {
 	b := Expr("count(??)", Expr("x"))
 	sql, args, err := b.ToSql()
