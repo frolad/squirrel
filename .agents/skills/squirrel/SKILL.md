@@ -65,7 +65,7 @@ For joined writes, include ON in the `Join` string. Join arguments precede SET a
 
 ## Performance
 
-Send a list in one statement, not one statement per element. Every statement is a round trip, and three with go-sql-driver/mysql's defaults: prepare, execute, close. `In`, `InList`, `TupleIn` and multi-row `Values` emit one placeholder per value, and a prepared statement holds at most 65,535, so split larger inputs into chunks. Run the chunks in the caller's transaction when the batch must stay all-or-nothing.
+Send a list in one statement, not one statement per element. Every statement is a round trip, and three with go-sql-driver/mysql's defaults: prepare, execute, close. `In`, `InList`, `TupleIn` and multi-row `Values` emit one placeholder per value, and a prepared statement holds at most 65,535, so split larger inputs into chunks. Run the chunks in the caller's transaction when the batch must stay all-or-nothing. When the code needs each new row's auto-increment id right away, insert one row at a time: a multi-row INSERT reports only the first row's id.
 
 ```go
 for chunk := range slices.Chunk(members, 1000) {
@@ -88,6 +88,6 @@ An empty `members` runs no statement.
 
 ## Execute and check
 
-- Bind the existing database or transaction with `RunWith`. Use `QueryContext(ctx)` for rows, `ScanContext(ctx, &value)` for one value, or `ExecContext(ctx)` for a write. `RunWith` accepts `*sql.DB` and `*sql.Tx` but not `*sql.Conn`. For a `*sql.Conn`, or when the application accepts SQL and arguments, check the error from `q.ToSql()` and pass `args...` separately. Never execute `DebugSqlizer` output.
+- If the project runs builders through its own helper, use that helper. Otherwise bind the existing database or transaction with `RunWith`. Use `QueryContext(ctx)` for rows, `ScanContext(ctx, &value)` for one value, or `ExecContext(ctx)` for a write. `RunWith` accepts `*sql.DB` and `*sql.Tx` but not `*sql.Conn`. For a `*sql.Conn`, or when the application accepts SQL and arguments, check the error from `q.ToSql()` and pass `args...` separately. Never execute `DebugSqlizer` output.
 - Test the SQL, argument order and relevant errors through `ToSql()`. `Limit` and `Offset` render as numbers in the SQL, not as arguments. Map keys in `Eq`, `SetMap` and `OnDuplicateKeyUpdate` render in alphabetical order, which sets the order of their arguments. For database semantics, use the project's integration tests on each target engine. Check which rows changed for joined writes.
 - When migrating from Masterminds, replace `PlaceholderFormat` and numbered placeholders with plain `?` parameters. Rewrite UPDATE FROM as a join. Only SELECT supports `Offset`. Check collation before replacing `ILike` with `Like`.
