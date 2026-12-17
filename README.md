@@ -98,6 +98,16 @@ The joined DELETE targets only `u`. Joined writes reject ORDER BY and LIMIT.
 - A bare SELECT in `Column`, `Set`, `SetMap` or `Values` is parenthesized as a
   scalar subquery. `Insert(...).Select(...)` still provides the source rows.
 
+## Agent skill
+
+[.agents/skills/squirrel](.agents/skills/squirrel) is a skill that teaches a coding agent to
+write queries with this package. To use it in a Go project, copy the folder into the skills
+folder your agent reads, such as `.agents/skills/` or `.claude/skills/`.
+
+Then try a request like this one.
+
+> Use the squirrel skill to return each user’s latest paid order, including users without a match. Test the SQL and bound arguments.
+
 ## Development
 
 Run these commands from the module root. The unit and compiler tests run without a database.
